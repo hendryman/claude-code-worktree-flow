@@ -213,6 +213,17 @@ state_tsid() {
     printf '%s' "${id:-_default}"
 }
 
+# The file that records "Use <base>" for one repo and one Claude session. It has no expiry: the answer holds until
+# the session moves to a worktree of the repo. Agents send their parent's session id, so it covers them too.
+# Prints nothing without a session id.
+# Usage: base_ok_marker <repo_root> <claude_session_id>
+base_ok_marker() {
+    local id="${2//[^A-Za-z0-9._-]/}" hash
+    [[ -z "$id" ]] && return 0
+    hash=$(printf '%s' "$1" | md5 -q 2>/dev/null || printf '%s' "$1" | md5sum | cut -d' ' -f1)
+    printf '/tmp/claude-wtf-base-ok-%s-%s' "$hash" "$id"
+}
+
 state_set_active_slug() {
     # Writes ONE pointer:
     #   .sessions[$tsid] — per-Claude-session, scoped to this iTerm pane
@@ -224,10 +235,11 @@ state_set_active_slug() {
     # leak an old session's worktree pointer into a new session.
     local slug="$1" f tmp ts tsid cid=""
     tsid=$(state_tsid)
+    f=$(state_file)
     if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
         cid="claude:$CLAUDE_CODE_SESSION_ID"
+        rm -f "$(base_ok_marker "${f%/.worktrees/state.json}" "$CLAUDE_CODE_SESSION_ID")"
     fi
-    f=$(state_file)
     tmp="${f}.tmp.$$"
     ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     jq --arg tsid "$tsid" --arg cid "$cid" --arg s "$slug" --arg t "$ts" '

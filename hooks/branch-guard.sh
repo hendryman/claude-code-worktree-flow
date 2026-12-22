@@ -7,10 +7,11 @@
 #     another branch
 #   • the target is a meta file (.claude/**, CLAUDE.md, .gitignore, README.md,
 #     ~/.claude/**)
+#   • the target is gitignored, so it can never land in a commit on <base>
+#   • the user chose "Use <base>" for this repo in this Claude session
+#     (/tmp/claude-wtf-base-ok-<repo-hash>-<session-id>, no expiry)
 #   • the escape marker /tmp/claude-wtf-plan-exec-ok-<repo-hash> is fresh
-#     (<5 min): the user chose "On <base>"
-#   • this Claude session already works in a worktree of the repo and the
-#     target is gitignored, so it can never land in a commit on <base>
+#     (<5 min), for any session
 #
 # Otherwise it denies:
 #   • session already works in a worktree of this repo → the reason names the
@@ -70,6 +71,8 @@ CURRENT=$(git -C "$REPO_ROOT" symbolic-ref --short HEAD 2>/dev/null || echo "")
 # Non-base branch → deliberate, let through.
 [[ "$CURRENT" != "$BASE_BRANCH" ]] && exit 0
 
+git -C "$TARGET_DIR" check-ignore -q -- "$(basename "$FILE_PATH")" 2>/dev/null && exit 0
+
 deny() {
     jq -n --arg reason "$1" '{
       hookSpecificOutput: {
@@ -91,6 +94,16 @@ md5_of() {
 REPO_HASH=$(md5_of "$REPO_ROOT")
 ESCAPE="/tmp/claude-wtf-plan-exec-ok-$REPO_HASH"
 
+# shellcheck source=../lib/worktree-state.sh
+source "$PLUGIN_ROOT/lib/worktree-state.sh"
+
+# "Use <base>" for this session. Touched on use, so that macOS does not clear it from /tmp as unused.
+BASE_OK=$(base_ok_marker "$REPO_ROOT" "$SESSION_ID")
+if [[ -n "$BASE_OK" && -f "$BASE_OK" ]]; then
+    touch "$BASE_OK"
+    exit 0
+fi
+
 # Escape hatch: user opted to proceed on base anyway.
 # Keep marker alive for the full 5-min TTL so multi-edit sessions don't re-fire.
 if [[ -f "$ESCAPE" ]]; then
@@ -103,14 +116,11 @@ if [[ -f "$ESCAPE" ]]; then
     fi
 fi
 
-# shellcheck source=../lib/worktree-state.sh
-source "$PLUGIN_ROOT/lib/worktree-state.sh"
 SESSION_WT=$(state_session_worktree "$REPO_ROOT/.worktrees/state.json" "$SESSION_ID" "${CLAUDE_CODE_SESSION_ID:-}")
 if [[ -n "$SESSION_WT" ]]; then
     WT_SLUG=${SESSION_WT%%$'\t'*}
     WT_ABS=${SESSION_WT#*$'\t'}
     FILE_NAME=$(basename "$FILE_PATH")
-    git -C "$TARGET_DIR" check-ignore -q -- "$FILE_NAME" 2>/dev/null && exit 0
     REL_PATH="$(git -C "$TARGET_DIR" rev-parse --show-prefix 2>/dev/null || true)$FILE_NAME"
     deny "$(cat <<EOF
 This session already works in worktree \`$WT_SLUG\` of this repo. Do not ask
@@ -125,6 +135,8 @@ EOF
 fi
 
 REPO_NAME=$(basename "$REPO_ROOT")
+USE_BASE="touch ${BASE_OK:-$ESCAPE}"
+[[ -n "$BASE_OK" ]] && USE_NOTE="It holds for this repo as long as this session, its agents included." || USE_NOTE="It holds for 5 minutes."
 
 # Reason text inlines the AskUserQuestion phrasing contract so the plugin does
 # not depend on user-installed rule files.
@@ -141,11 +153,11 @@ separate slug question, before or after it.
                    intent; its description says what the worktree is for.
   ]
 
-The question's built-in free-text field is where the user types their own slug.
+The built-in free-text field of the question is where the user types their own slug.
 Do not add a "Let me type one" or a plan-filename option.
 
-On "Use $BASE_BRANCH" (or "$BASE_BRANCH" typed in the field): touch $ESCAPE
-(5-min TTL) then retry this edit.
+On "Use $BASE_BRANCH" (or "$BASE_BRANCH" typed in the field): $USE_BASE
+then retry this edit. $USE_NOTE
 
 On a slug, suggested or typed (normalize to lowercase kebab-case), run:
   (cd "$REPO_ROOT" && bash "$PLUGIN_ROOT/scripts/feature-create.sh" <slug>)

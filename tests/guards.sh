@@ -16,6 +16,7 @@ mkrepo() {
 mkrepo "$T/repo-a"; mkrepo "$T/repo-b"
 printf 's\n' > "$T/repo-a/secret.env"
 
+base_ok() { printf '/tmp/claude-wtf-base-ok-%s-%s' "$(printf '%s' "$1" | md5 -q)" "$2"; }
 marker() { printf '/tmp/claude-wtf-plan-exec-ok-%s' "$(printf '%s' "$1" | md5 -q)"; }
 rm -f "$(marker "$T/repo-a")" "$(marker "$T/repo-b")"
 
@@ -33,6 +34,22 @@ one_question "$out" && ok "edit gate: one slug question, Use main first" || bad 
 out=$(run_plan "$T/repo-a" S1 P1 S1);          [[ $(decision "$out") == deny && "$out" == *"INVOKE AskUserQuestion"* ]] && ok "plan exit asks" || bad "plan exit asks" "$out"
 one_question "$out" && ok "plan gate: one slug question, Use main first" || bad "plan gate: one slug question" "$out"
 [[ "$out" == *"(cd \\\"$T/repo-a\\\" && bash \\\"$PLUGIN/scripts/feature-create.sh\\\" <slug>)"* ]] && ok "ask text has resolved create command" || bad "ask text has resolved create command" "$out"
+
+echo "== Use main: per repo and session, no expiry"
+out=$(run_branch "$T/repo-a/app.php" M1 P5 M1); [[ "$out" == *"touch $(base_ok "$T/repo-a" M1)"* ]] && ok "edit gate names the session's marker" || bad "edit gate marker" "$out"
+out=$(run_plan "$T/repo-a" M1 P5 M1); [[ "$out" == *"touch $(base_ok "$T/repo-a" M1)"* ]] && ok "plan gate names the same marker" || bad "plan gate marker" "$out"
+touch -t "$(date -v-2d +%Y%m%d%H%M.%S)" "$(base_ok "$T/repo-a" M1)"
+out=$(run_plan "$T/repo-a" M1 P5 M1); [[ -z "$out" ]] && ok "plan exit passes two days later" || bad "plan exit with marker" "$out"
+out=$(run_branch "$T/repo-a/app.php" M1 P5 M1); [[ -z "$out" ]] && ok "edits pass after the plan exit" || bad "edit with marker" "$out"
+[[ -n $(find "$(base_ok "$T/repo-a" M1)" -mmin -1) ]] && ok "a use keeps the marker fresh in /tmp" || bad "marker touched" "old mtime"
+out=$(jq -nc --arg p "$T/repo-a/sub/lib.php" '{tool_name:"Write",session_id:"M1",agent_id:"a1",agent_type:"general-purpose",tool_input:{file_path:$p}}' | env -u TERM_SESSION_ID ITERM_SESSION_ID=P5 CLAUDE_CODE_SESSION_ID=M1 "$SH" "$PLUGIN/hooks/branch-guard.sh"); [[ -z "$out" ]] && ok "an agent of the session passes" || bad "agent" "$out"
+out=$(run_branch "$T/repo-a/app.php" M2 P6 M2); [[ $(decision "$out") == deny ]] && ok "another session is still asked" || bad "other session" "$out"
+out=$(run_branch "$T/repo-b/app.php" M1 P5 M1); [[ $(decision "$out") == deny ]] && ok "another repo is still asked" || bad "other repo" "$out"
+out=$(run_branch "$T/repo-a/app.php" "" P5 ""); [[ "$out" == *"touch $(marker "$T/repo-a")"* && "$out" == *"5 minutes"* ]] && ok "without a session id: the 5-min marker" || bad "no session id" "$out"
+out=$(run_branch "$T/repo-a/secret.env" M2 P6 M2); [[ -z "$out" ]] && ok "a gitignored file passes without any answer" || bad "gitignored, no answer" "$out"
+(cd "$T/repo-a" && env -u TERM_SESSION_ID ITERM_SESSION_ID=P5 CLAUDE_CODE_SESSION_ID=M1 "$SH" "$PLUGIN/scripts/feature-create.sh" feat-m >/dev/null 2>&1)
+[[ ! -e "$(base_ok "$T/repo-a" M1)" ]] && ok "a worktree made later ends Use main" || bad "marker after worktree" "marker exists"
+out=$(run_branch "$T/repo-a/app.php" M1 P5 M1); [[ "$out" == *"/.worktrees/feat-m/app.php"* ]] && ok "and edits are sent to that worktree" || bad "redirect after worktree" "$out"
 
 echo "== session S1 (pane P1) creates worktree feat-x in repo-a"
 (cd "$T/repo-a" && env -u TERM_SESSION_ID ITERM_SESSION_ID=P1 CLAUDE_CODE_SESSION_ID=S1 "$SH" "$PLUGIN/scripts/feature-create.sh" feat-x >/dev/null 2>"$T/create.err") && ok "feature-create ran" || bad "feature-create ran" "$(cat "$T/create.err")"
@@ -78,6 +95,7 @@ rm -f "$(marker "$T/repo-a")" "$(marker "$T/repo-b")"
 sl=$(cd "$T/repo-b" && env -u TERM_SESSION_ID ITERM_SESSION_ID=P42 CLAUDE_SESSION_ID=S1 "$SH" "$PLUGIN/scripts/statusline.sh" </dev/null 2>/dev/null)
 [[ "$sl" == *feat-x* ]] && ok "statusline shows worktree after pane change" || bad "statusline" "$sl"
 
+rm -f "$(base_ok "$T/repo-a" M1)"
 rm -rf "$T"
 echo "== $pass passed, $fail failed ($SH)"
 [[ $fail -eq 0 ]]

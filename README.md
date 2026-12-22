@@ -129,7 +129,7 @@ Each repo gets `.worktrees/state.json` (gitignored — and `xattr`-marked Dropbo
 
 The plugin's `branch-guard` (PreToolUse `Edit|Write|MultiEdit|NotebookEdit`) and `plan-exec-guard` (PreToolUse `ExitPlanMode`) hooks intercept work that would otherwise land on `main` in the main checkout. The hook denies the action with a `reason` that instructs Claude to ask the user one `AskUserQuestion`, "Worktree slug for `<repo>`, or stay on `<base>`?", with the options in this order:
 
-- **Use `<base>`** → `touch /tmp/claude-wtf-plan-exec-ok-<repo-hash>` (5-min TTL) and retry
+- **Use `<base>`** → `touch /tmp/claude-wtf-base-ok-<repo-hash>-<session-id>` and retry. The answer holds for that repo as long as the session, agents included, and ends when the session makes or resumes a worktree of the repo. The older `/tmp/claude-wtf-plan-exec-ok-<repo-hash>` (5-min TTL, any session) still works
 - **a slug Claude suggests** from the feature intent → run `feature-create.sh` + `apache-start.sh` for an isolated worktree
 - **the free-text field** → the user's own slug, same as above (an existing slug resumes that worktree)
 
@@ -139,7 +139,7 @@ Once the session works in a worktree of the repo, the gate stops asking for that
 
 - `ExitPlanMode` passes, with a note that names the worktree.
 - An edit aimed at the main checkout is denied, and the reason gives the same file's path inside the worktree. There is no question.
-- Gitignored files in the main checkout pass, because they never reach a commit.
+- Gitignored files in the main checkout pass, as they always do: they never reach a commit.
 
 Each repo is gated on its own. If the session edits a second repo that has no worktree, the gate asks there once, and a "Worktree" answer covers that repo from then on. The session is recognised by its Claude session id, which survives `/resume` in another pane, and by its terminal pane, which survives `/clear`. Both pointers live in `sessions` in `state.json`.
 
