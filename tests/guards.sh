@@ -95,7 +95,73 @@ rm -f "$(marker "$T/repo-a")" "$(marker "$T/repo-b")"
 sl=$(cd "$T/repo-b" && env -u TERM_SESSION_ID ITERM_SESSION_ID=P42 CLAUDE_SESSION_ID=S1 "$SH" "$PLUGIN/scripts/statusline.sh" </dev/null 2>/dev/null)
 [[ "$sl" == *feat-x* ]] && ok "statusline shows worktree after pane change" || bad "statusline" "$sl"
 
-rm -f "$(base_ok "$T/repo-a" M1)"
+echo "== shell commands"
+bash_json() { jq -nc --arg c "$1" --arg d "$2" --arg s "$3" '{tool_name:"Bash",session_id:$s,cwd:$d,tool_input:{command:$c}}'; }
+run_bash() { bash_json "$1" "$2" "$3" | env -u TERM_SESSION_ID ITERM_SESSION_ID="pane-$3" CLAUDE_CODE_SESSION_ID="$3" "$SH" "$PLUGIN/hooks/branch-guard.sh"; }
+asks()   { out=$(run_bash "$1" "${2:-$C}" B1); [[ "$out" == *"INVOKE AskUserQuestion"* ]] && ok "asks:   ${1%%$'\n'*}" || bad "should ask: $1" "$out"; }
+passes() { out=$(run_bash "$1" "${2:-$C}" B1); [[ -z "$out" ]] && ok "passes: ${1%%$'\n'*}" || bad "should pass: $1" "$out"; }
+mkrepo "$T/repo-c"; C="$T/repo-c"; mkdir -p "$T/away"
+asks "sed -i '' 's/x/z/' app.php"
+asks "perl -0pi -e 's/x/z/' sub/lib.php"
+asks "cat > app.php <<'EOF'"$'\nnew\nEOF'
+asks "echo x >> $C/app.php" "$T/away"
+asks "cd $C && printf y | tee -a app.php" "$T/away"
+asks "R=$C; cp /etc/hosts \"\$R/sub/\"" "$T/away"
+asks "for f in app.php sub/lib.php; do sed -i '' s/x/z/ \"\$f\"; done"
+asks "grep -rl x . | xargs sed -i '' s/x/z/"
+asks "mv app.php index.php"
+asks "git rm -q app.php"
+asks "git -C $C apply /tmp/x.patch" "$T/away"
+asks "python3 - <<'EOF'"$'\np = "app.php"; s = open(p).read()\nopen(p, "w").write(s)\nEOF'
+asks "python3 -c 'from pathlib import Path; (Path(\"sub\") / \"lib.php\").write_text(\"\")'"
+asks "mkdir -p lib/new && echo x > lib/new/a.php"
+passes "cat app.php | grep '>' > /dev/null 2>&1"
+passes "grep -n x app.php > $T/away/hits.txt; git status; git diff > $T/away/x.diff"
+passes "cd $T/away && echo x > app.php"
+passes "cd $T/away; echo x > \"\$PWD/app.php\""
+passes "sed -n 1,5p app.php; sed 's/x/y/' app.php; perl -ne 'print' app.php"
+passes "perl -e 'exec @ARGV' ls -onlyin app.php"
+passes "echo x > secret.env"
+passes "echo x > README.md; echo y > CLAUDE.md"
+passes "cp app.php $T/away/"
+passes "python3 -c 'print(open(\"app.php\").read())'"
+passes "python3 - <<'EOF'"$'\ns = open("app.php").read()\nopen("'"$T"$'/away/copy.php", "w").write(s)\nEOF'
+passes "echo 'sed -i x app.php; git commit'"
+passes "cat > \$(mktemp) <<'EOF'"$'\nx\nEOF'
+
+echo "== git commit"
+passes "git commit --allow-empty -m nothing"
+printf 'r\n' > "$C/README.md"
+passes "git add -A && git commit -m readme"
+printf 'z\n' > "$C/app.php"
+asks "git add -A && git commit -m \"\$(cat <<'EOF'"$'\nsubject\nEOF\n)"'
+[[ "$out" == *"already in the main checkout"* ]] && ok "and says how the changes move" || bad "move note" "$out"
+asks "git -C $C -c user.name=x commit -qam x" "$T/away"
+asks "(cd $C && git commit -qam x)" "$T/away"
+passes "git log --grep commit"
+
+echo "== the answer covers the shell too"
+passes "touch $(base_ok "$C" B1) && sed -i '' s/x/z/ app.php"
+touch "$(base_ok "$C" B1)"
+passes "sed -i '' s/x/z/ app.php"
+passes "git commit -qam x"
+out=$(run_bash "git commit -qam x" "$C" B2); [[ "$out" == *"INVOKE AskUserQuestion"* ]] && ok "another session is still asked" || bad "other session, shell" "$out"
+(cd "$C" && env -u TERM_SESSION_ID ITERM_SESSION_ID=pane-B1 CLAUDE_CODE_SESSION_ID=B1 "$SH" "$PLUGIN/scripts/feature-create.sh" feat-s >/dev/null 2>&1)
+out=$(run_bash "sed -i '' s/x/z/ sub/lib.php" "$C" B1); [[ "$out" == *"$C/.worktrees/feat-s/sub/lib.php"* && "$out" != *"INVOKE"* ]] && ok "with a worktree: sent there, no question" || bad "shell redirect" "$out"
+out=$(run_bash "git commit -qam x" "$C" B1); [[ "$out" == *"Commit there: $C/.worktrees/feat-s/"* ]] && ok "with a worktree: commit there" || bad "commit redirect" "$out"
+passes "cd .worktrees/feat-s && sed -i '' s/x/z/ app.php && git commit -qam x"
+
+echo "== new folders, notebooks, repos on master"
+out=$(run_branch "$T/repo-c/a/b/new.php" N1 PN N1); [[ "$out" == *"INVOKE AskUserQuestion"* ]] && ok "a new file in a new folder asks" || bad "new folder" "$out"
+out=$(jq -nc --arg p "$C/n.ipynb" '{tool_name:"NotebookEdit",session_id:"N1",tool_input:{notebook_path:$p}}' | env -u TERM_SESSION_ID ITERM_SESSION_ID=PN CLAUDE_CODE_SESSION_ID=N1 "$SH" "$PLUGIN/hooks/branch-guard.sh"); [[ "$out" == *"INVOKE AskUserQuestion"* ]] && ok "a notebook asks" || bad "notebook" "$out"
+mkrepo "$T/repo-m"; git -C "$T/repo-m" branch -q -m main master
+out=$(run_branch "$T/repo-m/app.php" N1 PN N1); [[ "$out" == *"or stay on \`master\`?"* ]] && ok "a repo with only master asks, naming master" || bad "master" "$out"
+out=$(run_plan "$T/repo-m" N1 PN N1); [[ "$out" == *"or stay on \`master\`?"* ]] && ok "plan exit on master asks" || bad "master plan" "$out"
+(cd "$T/repo-m" && env -u TERM_SESSION_ID ITERM_SESSION_ID=PN CLAUDE_CODE_SESSION_ID=N1 "$SH" "$PLUGIN/scripts/feature-create.sh" feat-m >"$T/create.err" 2>&1) && [[ -d "$T/repo-m/.worktrees/feat-m" ]] && ok "feature-create branches off master" || bad "feature-create on master" "$(cat "$T/create.err")"
+git -C "$T/repo-m" checkout -q -b topic
+out=$(run_branch "$T/repo-m/app.php" N2 PN2 N2); [[ -z "$out" ]] && ok "another branch passes" || bad "other branch" "$out"
+
+rm -f "$(base_ok "$T/repo-a" M1)" "$(base_ok "$C" B1)"
 rm -rf "$T"
 echo "== $pass passed, $fail failed ($SH)"
 [[ $fail -eq 0 ]]

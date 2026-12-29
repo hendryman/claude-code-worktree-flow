@@ -49,13 +49,9 @@ if [[ "$FP" == "$LAST" ]]; then
 fi
 printf '%s' "$FP" > "$LAST_FILE"
 
-# Determine base_branch from project config
-BASE_BRANCH="main"
-CFG="$MAIN_ROOT/.claude/worktree-flow.json"
-if [[ -f "$CFG" ]]; then
-    b=$(jq -r '.base_branch // "main"' "$CFG" 2>/dev/null || echo "main")
-    [[ -n "$b" && "$b" != "null" ]] && BASE_BRANCH="$b"
-fi
+# shellcheck source=../lib/project-config.sh
+source "$(cd "$(dirname "$0")/.." && pwd)/lib/project-config.sh"
+BASE_BRANCH=$(config_base_branch "$MAIN_ROOT")
 
 # In a worktree?
 IN_WORKTREE=0

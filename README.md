@@ -127,7 +127,7 @@ Each repo gets `.worktrees/state.json` (gitignored — and `xattr`-marked Dropbo
 
 ## The worktree-vs-base gate
 
-The plugin's `branch-guard` (PreToolUse `Edit|Write|MultiEdit|NotebookEdit`) and `plan-exec-guard` (PreToolUse `ExitPlanMode`) hooks intercept work that would otherwise land on `main` in the main checkout. The hook denies the action with a `reason` that instructs Claude to ask the user one `AskUserQuestion`, "Worktree slug for `<repo>`, or stay on `<base>`?", with the options in this order:
+The plugin's `branch-guard` (PreToolUse `Edit|Write|MultiEdit|NotebookEdit|Bash`) and `plan-exec-guard` (PreToolUse `ExitPlanMode`) hooks intercept work that would otherwise land on `main` in the main checkout. The hook denies the action with a `reason` that instructs Claude to ask the user one `AskUserQuestion`, "Worktree slug for `<repo>`, or stay on `<base>`?", with the options in this order:
 
 - **Use `<base>`** → `touch /tmp/claude-wtf-base-ok-<repo-hash>-<session-id>` and retry. The answer holds for that repo as long as the session, agents included, and ends when the session makes or resumes a worktree of the repo. The older `/tmp/claude-wtf-plan-exec-ok-<repo-hash>` (5-min TTL, any session) still works
 - **a slug Claude suggests** from the feature intent → run `feature-create.sh` + `apache-start.sh` for an isolated worktree
@@ -142,6 +142,10 @@ Once the session works in a worktree of the repo, the gate stops asking for that
 - Gitignored files in the main checkout pass, as they always do: they never reach a commit.
 
 Each repo is gated on its own. If the session edits a second repo that has no worktree, the gate asks there once, and a "Worktree" answer covers that repo from then on. The session is recognised by its Claude session id, which survives `/resume` in another pane, and by its terminal pane, which survives `/clear`. Both pointers live in `sessions` in `state.json`.
+
+Shell commands count as edits. `lib/shell_writes.py` reads the command and finds the files it would write: redirections, `tee`, `sed -i`, `perl -i`, `cp`, `mv`, `rm`, `patch`, `git apply`, and Python passed inline. It cannot see what a script or generator writes, so `git commit` on the base branch is gated too: whatever slipped through is asked about there, before it lands.
+
+The base branch is `base_branch` from the project config. Without one it is `master` in a repo that has only `master`, else `main`.
 
 Meta-file edits (`.claude/**`, `CLAUDE.md`, `.gitignore`, `README.md`, anything under `~/.claude/**`) skip the gate.
 

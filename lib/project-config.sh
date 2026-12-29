@@ -20,6 +20,20 @@ _config_defaults() {
 EOF
 }
 
+# The base branch of a repo: `base_branch` from its config, else "master" where only that exists, else "main".
+# Usage: config_base_branch <repo_root>
+config_base_branch() {
+    local cfg="$1/.claude/worktree-flow.json" set=""
+    [[ -f "$cfg" ]] && set=$(jq -r '.base_branch // empty' "$cfg" 2>/dev/null || true)
+    if [[ -n "$set" ]]; then
+        printf '%s' "$set"
+    elif ! git -C "$1" show-ref -q --verify refs/heads/main && git -C "$1" show-ref -q --verify refs/heads/master; then
+        printf 'master'
+    else
+        printf 'main'
+    fi
+}
+
 # Print merged config as JSON. Project keys override defaults.
 config_load() {
     local repo_root project_cfg defaults
@@ -28,7 +42,7 @@ config_load() {
         return
     }
     project_cfg="$repo_root/.claude/worktree-flow.json"
-    defaults=$(_config_defaults)
+    defaults=$(_config_defaults | jq --arg b "$(config_base_branch "$repo_root")" '.base_branch = $b')
     if [[ -f "$project_cfg" ]]; then
         jq -s '.[0] * .[1]' <(echo "$defaults") "$project_cfg"
     else

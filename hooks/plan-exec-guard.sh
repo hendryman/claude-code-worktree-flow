@@ -39,13 +39,9 @@ case "$GIT_DIR"    in /*) ;; *) GIT_DIR=$(cd "$REPO_ROOT" && cd "$GIT_DIR" 2>/de
 # Already inside a worktree → let ExitPlanMode through.
 [[ "$COMMON_DIR" != "$GIT_DIR" ]] && exit 0
 
-# base_branch from per-repo config
-BASE_BRANCH="main"
-CFG="$REPO_ROOT/.claude/worktree-flow.json"
-if [[ -f "$CFG" ]]; then
-    b=$(jq -r '.base_branch // "main"' "$CFG" 2>/dev/null || echo "main")
-    [[ -n "$b" && "$b" != "null" ]] && BASE_BRANCH="$b"
-fi
+# shellcheck source=../lib/project-config.sh
+source "$PLUGIN_ROOT/lib/project-config.sh"
+BASE_BRANCH=$(config_base_branch "$REPO_ROOT")
 
 CURRENT=$(git -C "$REPO_ROOT" symbolic-ref --short HEAD 2>/dev/null || echo "")
 # If we're on a non-base branch, the user is already doing something deliberate — don't interfere.
@@ -123,10 +119,6 @@ A typed slug that names an existing worktree resumes it.
 
 Implementation must then use absolute paths under $REPO_ROOT/.worktrees/<slug>/...
 The gate does not ask again for this repo while the session works in that worktree.
-
-SKIP RULE: If the user already gave a direct imperative + concrete file path
-(e.g. "Remove line 42 of foo.sh"), proceed without re-asking — the explicit
-instruction IS the approval.
 EOF
 )
 
