@@ -20,19 +20,49 @@ state_file() {
     echo "$(_state_repo_root)/.worktrees/state.json"
 }
 
-state_init() {
-    local f
+# Runs a command while no other process changes state.json. Without it, two that read the file at the same time each write
+# back their own copy, and one of the changes is lost. The kernel holds the lock, so a killed process leaves none behind.
+# Usage: state_locked <command> [<argument>...]
+state_locked() {
+    if [[ -n "${_STATE_LOCKED:-}" ]]; then
+        "$@"
+        return
+    fi
+    {
+        perl -MFcntl=:flock -e 'open(STATE, ">&=9") && flock(STATE, LOCK_EX) or die "ERROR: state.json.lock: $!\n"' \
+            && _STATE_LOCKED=1 "$@"
+    } 9>"$(state_file).lock"
+}
+
+# Usage: _state_edit [<jq option>...] <jq filter>
+_state_edit() {
+    state_locked _state_rewrite "$@"
+}
+
+_state_rewrite() {
+    local f tmp
     f=$(state_file)
-    mkdir -p "$(dirname "$f")"
-    if [[ ! -f "$f" ]]; then
-        cat > "$f" << 'EOF'
+    tmp="${f}.tmp.$$"
+    jq "$@" "$f" > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
+_state_create() {
+    [[ -f "$1" ]] && return 0
+    cat > "$1.tmp.$$" << 'EOF'
 {
   "features": {},
   "port_range": [8100, 8199],
   "schema_version": 1
 }
 EOF
-    fi
+    mv "$1.tmp.$$" "$1"
+}
+
+state_init() {
+    local f
+    f=$(state_file)
+    mkdir -p "$(dirname "$f")"
+    [[ -f "$f" ]] || state_locked _state_create "$f"
     # Dropbox ignore flag (idempotent)
     xattr -w com.dropbox.ignored 1 "$(_state_repo_root)/.worktrees" 2>/dev/null || true
 }
@@ -124,31 +154,18 @@ state_has() {
 # Put/update a feature. Pass JSON as $2.
 # Usage: state_put <slug> '{"branch":"...","path":"..."}'
 state_put() {
-    local slug="$1" payload="$2" f
-    f=$(state_file)
-    local tmp="${f}.tmp.$$"
-    jq --arg s "$slug" --argjson v "$payload" '.features[$s] = $v' "$f" > "$tmp"
-    mv "$tmp" "$f"
+    _state_edit --arg s "$1" --argjson v "$2" '.features[$s] = $v'
 }
 
 # Remove a feature entry.
 state_remove() {
-    local slug="$1" f tmp
-    f=$(state_file)
-    tmp="${f}.tmp.$$"
-    jq --arg s "$slug" 'del(.features[$s])' "$f" > "$tmp"
-    mv "$tmp" "$f"
+    _state_edit --arg s "$1" 'del(.features[$s])'
 }
 
 # Update a single field on a feature.
 # Usage: state_set <slug> <field> <value-as-json>
 state_set() {
-    local slug="$1" field="$2" value="$3" f tmp
-    f=$(state_file)
-    tmp="${f}.tmp.$$"
-    jq --arg s "$slug" --arg k "$field" --argjson v "$value" \
-        '.features[$s][$k] = $v' "$f" > "$tmp"
-    mv "$tmp" "$f"
+    _state_edit --arg s "$1" --arg k "$2" --argjson v "$3" '.features[$s][$k] = $v'
 }
 
 # List feature slugs (one per line).
@@ -233,22 +250,20 @@ state_set_active_slug() {
     # "current worktree" is a session property, NOT repo-level persistent
     # state. There is intentionally no repo-wide fallback — that would
     # leak an old session's worktree pointer into a new session.
-    local slug="$1" f tmp ts tsid cid=""
+    local slug="$1" f ts tsid cid=""
     tsid=$(state_tsid)
     f=$(state_file)
     if [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
         cid="claude:$CLAUDE_CODE_SESSION_ID"
         rm -f "$(base_ok_marker "${f%/.worktrees/state.json}" "$CLAUDE_CODE_SESSION_ID")"
     fi
-    tmp="${f}.tmp.$$"
     ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    jq --arg tsid "$tsid" --arg cid "$cid" --arg s "$slug" --arg t "$ts" '
+    _state_edit --arg tsid "$tsid" --arg cid "$cid" --arg s "$slug" --arg t "$ts" '
         (.sessions //= {})
         | .sessions[$tsid] = {active_slug: $s, last_seen: $t}
         | if $cid != "" then .sessions[$cid] = {active_slug: $s, last_seen: $t} else . end
         | del(.current_active_slug)
-    ' "$f" > "$tmp"
-    mv "$tmp" "$f"
+    '
 }
 
 # The worktree a Claude session works in, for the repo that owns <state_file>.
@@ -287,29 +302,21 @@ state_session_worktree() {
 
 state_touch_session() {
     # Update last_seen without changing active_slug (called from statusline).
-    local f tmp ts tsid
+    local ts tsid
     tsid=$(state_tsid)
     [[ "$tsid" == "_default" ]] && return 0
-    f=$(state_file)
-    [[ -f "$f" ]] || return 0
-    tmp="${f}.tmp.$$"
+    [[ -f "$(state_file)" ]] || return 0
     ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    jq --arg tsid "$tsid" --arg t "$ts" '
+    _state_edit --arg tsid "$tsid" --arg t "$ts" '
         if (.sessions[$tsid] // null) != null
         then .sessions[$tsid].last_seen = $t
         else .
         end
-    ' "$f" > "$tmp" && mv "$tmp" "$f" || rm -f "$tmp"
+    ' || true
 }
 
 state_clear_active_slug() {
-    local f tmp tsid
-    tsid=$(state_tsid)
-    f=$(state_file)
-    tmp="${f}.tmp.$$"
-    jq --arg tsid "$tsid" 'if .sessions then del(.sessions[$tsid]) else . end' \
-        "$f" > "$tmp"
-    mv "$tmp" "$f"
+    _state_edit --arg tsid "$(state_tsid)" 'if .sessions then del(.sessions[$tsid]) else . end'
 }
 
 state_get_active_slug() {
@@ -333,25 +340,21 @@ state_clear_active_slug_if() {
 # strips any legacy repo-wide current_active_slug pointer that pre-dates
 # strict per-session scoping.
 state_clear_active_slug_everywhere() {
-    local slug="$1" f tmp
-    f=$(state_file)
-    tmp="${f}.tmp.$$"
-    jq --arg s "$slug" '
+    _state_edit --arg s "$1" '
         (if .sessions then
             .sessions |= with_entries(
                 select(.value.active_slug != $s)
             )
         else . end)
         | del(.current_active_slug)
-    ' "$f" > "$tmp"
-    mv "$tmp" "$f"
+    '
 }
 
 # Walk features. Verify abs_path + git worktree registration. Mark missing
 # ones as status=stale. GC session buckets older than 7 days. Clear any
 # session's active_slug pointing at a stale/missing feature. Idempotent.
 state_reconcile_features() {
-    local slug abs repo_root f tmp worktree_paths cutoff
+    local slug abs repo_root f worktree_paths cutoff
     f=$(state_file)
     repo_root=$(_state_repo_root)
     worktree_paths=$(cd "$repo_root" && git worktree list --porcelain 2>/dev/null \
@@ -367,8 +370,7 @@ state_reconcile_features() {
     # 7-day cutoff for session buckets
     cutoff=$(date -u -v-7d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
 
-    tmp="${f}.tmp.$$"
-    jq --arg cutoff "$cutoff" '
+    _state_edit --arg cutoff "$cutoff" '
         (if .sessions then
             .features as $feats
             | .sessions |= with_entries(
@@ -383,6 +385,5 @@ state_reconcile_features() {
         # Strip any legacy repo-wide pointer; the active slug is strictly a
         # per-Claude-session property now.
         | del(.current_active_slug)
-    ' "$f" > "$tmp"
-    mv "$tmp" "$f"
+    '
 }

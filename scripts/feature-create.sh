@@ -156,42 +156,45 @@ done <<< "$RUNTIME_SYMLINKS"
 
 bash "$SCRIPT_DIR/htaccess-disable-auth.sh" "$WT_ABS" || true
 
-# Port: seed from deterministic hash of abs_path, then probe to avoid
-# collision with other registered features (cksum % 100 collides heavily
-# for paths sharing the .worktrees/ prefix).
-PORT=$(state_allocate_port "$WT_ABS" "$SLUG")
-
 # Plan file detection
 PLAN_FILE="$HOME/.claude/plans/$SLUG.md"
 [[ -f "$PLAN_FILE" ]] || PLAN_FILE=""
 
-PAYLOAD=$(jq -n \
-    --arg branch "$BRANCH" \
-    --arg path "$WT_REL" \
-    --arg abs_path "$WT_ABS" \
-    --argjson port "$PORT" \
-    --arg url "http://localhost:$PORT/" \
-    --arg base_ref "$BASE_REF" \
-    --arg base_sha "$BASE_SHA" \
-    --arg plan_file "$PLAN_FILE" \
-    --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-    '{
-        branch: $branch,
-        path: $path,
-        abs_path: $abs_path,
-        port: $port,
-        url: $url,
-        apache_pid: null,
-        apache_log: ("/tmp/apache-" + ($port|tostring) + ".log"),
-        apache_running: false,
-        base_ref: $base_ref,
-        base_sha: $base_sha,
-        plan_file: (if $plan_file == "" then null else $plan_file end),
-        created: $created,
-        last_commit: null,
-        status: "active"
-    }')
-state_put "$SLUG" "$PAYLOAD"
+# The port is chosen and written down in one go, or two creates at the same time could take the same one.
+register_feature() {
+    # Port: seed from deterministic hash of abs_path, then probe to avoid
+    # collision with other registered features (cksum % 100 collides heavily
+    # for paths sharing the .worktrees/ prefix).
+    PORT=$(state_allocate_port "$WT_ABS" "$SLUG")
+    PAYLOAD=$(jq -n \
+        --arg branch "$BRANCH" \
+        --arg path "$WT_REL" \
+        --arg abs_path "$WT_ABS" \
+        --argjson port "$PORT" \
+        --arg url "http://localhost:$PORT/" \
+        --arg base_ref "$BASE_REF" \
+        --arg base_sha "$BASE_SHA" \
+        --arg plan_file "$PLAN_FILE" \
+        --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        '{
+            branch: $branch,
+            path: $path,
+            abs_path: $abs_path,
+            port: $port,
+            url: $url,
+            apache_pid: null,
+            apache_log: ("/tmp/apache-" + ($port|tostring) + ".log"),
+            apache_running: false,
+            base_ref: $base_ref,
+            base_sha: $base_sha,
+            plan_file: (if $plan_file == "" then null else $plan_file end),
+            created: $created,
+            last_commit: null,
+            status: "active"
+        }')
+    state_put "$SLUG" "$PAYLOAD"
+}
+state_locked register_feature
 
 echo ""
 echo "═══════════════════════════════════════════"

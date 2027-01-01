@@ -9,7 +9,7 @@ Parallel-feature development for solo macOS PHP/web devs: one git worktree + one
 - `/wt-apache` — starts/restarts Apache for the worktree you're `cd`'d into.
 - `/wt-commit [msg]` — auto-generates a conventional commit message from the plan file + diff, commits, pushes.
 - `/wt-finish [msg]` — one-shot ship-it: commits any pending work, then `/wt-merge`.
-- `/wt-merge` — pushes, opens PR, merges (merge commit by default), tears down worktree, kills Apache, removes branch.
+- `/wt-merge` — pushes, opens PR, merges once the checks are green (merge commit by default), tears down worktree, kills Apache, removes branch.
 - `/wt-stop <slug>` / `/wt-resume <slug>` — pause/resume Apache without removing the worktree.
 - `/wt-abandon <slug>` — throw away: kill, remove, delete branch. No PR.
 - `/wt-orphans` — detect `.worktrees/` ↔ `state.json` inconsistencies (read-only).
@@ -151,6 +151,31 @@ Meta-file edits (`.claude/**`, `CLAUDE.md`, `.gitignore`, `README.md`, anything 
 
 The AskUserQuestion phrasing contract is self-contained in the hook output — no user-side rule files are needed.
 
+## Merging
+
+`scripts/merge.sh` merges the commit the worktree stands at, or nothing. It stops when the push is refused, when origin has another commit on the branch afterwards, or when the worktree changes while it waits, and the merge itself names the commit (`gh pr merge --match-head-commit`).
+
+Before the merge, `scripts/checks.sh` asks GitHub for the checks of exactly this commit: check runs, commit statuses, and workflows whose jobs have not all begun. Of several runs of a check the newest counts. Skipped and neutral are green, cancelled is not. A repo without checks merges at once; where a workflow runs on pull requests, its checks get up to a minute to appear (`WTF_CHECKS_WAIT`, in seconds).
+
+| Option | Effect |
+|---|---|
+| `--at <commit>` | Merge only if the branch stands at this commit |
+| `--known-red <check>` | This check may be red, if its newest result on the base branch is red too. Repeatable |
+| `--undoes` | Don't ask for checks. Every commit must be an exact `git revert` of one on the base branch (needs git 2.40) |
+| `--force` | No confirmation prompts |
+
+| Exit | Meaning |
+|---|---|
+| 0 | Merged |
+| 2 | Refused or failed |
+| 3 | A check still runs |
+| 4 | A check is red |
+| 5 | Merged and torn down, but the main checkout could not be updated |
+
+After 2, 3 and 4 the worktree and the branch are still there. A main checkout that is on another branch keeps its files; only its base branch is moved forward.
+
+`tests/merge.sh` runs all of this against throwaway repos, with a stand-in for `gh`.
+
 ## Stop-event reminders
 
 Two hooks fire on every assistant Stop:
@@ -185,7 +210,7 @@ If your repo is inside a Dropbox folder, `lib/worktree-state.sh` applies `xattr 
 
 - **Port collisions**: 100 slots in 8100–8199. Hash-based allocation with linear probing — collisions are auto-resolved but you may end up on an unexpected port.
 - **Uncommitted changes on merge**: `/wt-merge` refuses. Run `/wt-commit` first (or use `/wt-finish` which does both).
-- **PR merge failure**: if `gh pr merge` fails, `merge.sh` exits non-zero and preserves worktree, branch, Apache, and state. See recovery below.
+- **PR merge failure**: if anything before the merge fails, `merge.sh` exits non-zero and preserves worktree, branch, Apache, and state. See "Merging" and the recovery below.
 - **Base branch must exist locally**: the plugin assumes `main` (or configured `base_branch`) exists locally. Does not auto-fetch origin.
 - **gh auth required**: `gh auth status` must show authenticated before `/wt-merge`.
 
@@ -205,7 +230,7 @@ git push --force-with-lease
 /wt-merge                      # retry
 ```
 
-For a required-check failure, push the fix (or wait for the check) and re-run `/wt-merge`. For auth/network issues, fix and re-run — no state reconciliation needed.
+For a red check, push the fix and re-run `/wt-merge`; for a running one, wait and re-run. For auth/network issues, fix and re-run — no state reconciliation needed.
 
 To bail entirely: `/wt-abandon <slug>` throws away worktree + branch.
 
@@ -221,4 +246,4 @@ If you added a `statusLine` entry to `~/.claude/settings.json` during install, r
 
 ## Version
 
-1.1.0
+1.5.0
