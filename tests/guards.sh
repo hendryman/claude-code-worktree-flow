@@ -70,6 +70,14 @@ echo "== other sessions are not affected"
 out=$(run_branch "$T/repo-a/app.php" S2 P2 S2); [[ "$out" == *"INVOKE AskUserQuestion"* ]] && ok "other session/pane still asked" || bad "other session asked" "$out"
 out=$(run_plan "$T/repo-a" S2 P2 S2);          [[ "$out" == *"INVOKE AskUserQuestion"* ]] && ok "other session plan exit still asked" || bad "other session plan asked" "$out"
 
+echo "== files that a worktree only links to"
+mkdir -p "$T/repo-a/.claude" "$T/repo-a/cache"; echo big > "$T/repo-a/cache/film"
+echo '{"runtime_symlinks":["cache"]}' > "$T/repo-a/.claude/worktree-flow.json"
+(cd "$T/repo-a" && git ls-files --error-unmatch .gitignore >/dev/null 2>&1 && echo 'cache/' >> .gitignore && git add .gitignore .claude/worktree-flow.json && git commit -qm links)
+(cd "$T/repo-a" && env -u TERM_SESSION_ID ITERM_SESSION_ID=P8 CLAUDE_CODE_SESSION_ID=S8 "$SH" "$PLUGIN/scripts/feature-create.sh" feat-link main >/dev/null 2>"$T/create.err")
+out=$(git -C "$T/repo-a/.worktrees/feat-link" status --porcelain 2>&1)
+[[ -L "$T/repo-a/.worktrees/feat-link/cache" && -z "$out" ]] && ok "the link is no new file to git" || bad "link shows in git status" "$out $(cat "$T/create.err")"
+
 echo "== second repo: asked on its own, once"
 out=$(run_branch "$T/repo-b/app.php" S1 P1 S1); [[ "$out" == *"INVOKE AskUserQuestion"* && "$out" == *"Worktree slug for \`repo-b\`"* &&"$out" == *"(cd \\\"$T/repo-b\\\""* ]] && ok "repo-b asks, names repo-b, cds into it" || bad "repo-b asks" "$out"
 (cd "$T/repo-b" && env -u TERM_SESSION_ID ITERM_SESSION_ID=P1 CLAUDE_CODE_SESSION_ID=S1 "$SH" "$PLUGIN/scripts/feature-create.sh" feat-x >/dev/null 2>&1)

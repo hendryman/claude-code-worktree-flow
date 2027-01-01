@@ -26,8 +26,8 @@ if state_pid_alive "$PID"; then
     killed=1
 fi
 
-# Also kill anything still on the port (safety net)
-other=$(lsof -ti ":$PORT" 2>/dev/null || true)
+# Also kill an Apache still listening on the port (safety net). Anything else there, such as a dev server, belongs to somebody else.
+other=$(lsof -nP -a -c httpd -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null || true)
 if [[ -n "$other" ]]; then
     echo "$other" | xargs kill -9 2>/dev/null || true
     killed=1
