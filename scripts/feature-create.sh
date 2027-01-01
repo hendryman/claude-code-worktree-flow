@@ -154,6 +154,15 @@ while IFS= read -r rs; do
     fi
 done <<< "$RUNTIME_SYMLINKS"
 
+# A pattern like `data/` in .gitignore matches a directory and not the symlink to it, so git would show the link as a new file.
+EXCLUDE=$(git rev-parse --path-format=absolute --git-path info/exclude)
+mkdir -p "$(dirname "$EXCLUDE")"
+for rs in ${SYMLINKED[@]+"${SYMLINKED[@]}"}; do
+    git -C "$WT_ABS" check-ignore -q -- "$rs" && continue
+    [[ -z "$(tail -c1 "$EXCLUDE" 2>/dev/null)" ]] || echo >> "$EXCLUDE"
+    echo "/$rs" >> "$EXCLUDE"
+done
+
 bash "$SCRIPT_DIR/htaccess-disable-auth.sh" "$WT_ABS" || true
 
 # Plan file detection
